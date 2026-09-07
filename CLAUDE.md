@@ -1,41 +1,83 @@
 # Meals4Hope — Donation Campaign Tracker
 
-Internal webapp for the Meals4Hope non-profit: records money/resources coming in
-(**Entradas**) and aid going out (**Salidas**). UI language is Spanish; domain
-fields in code are Spanish (the team thinks in these terms).
+Internal webapp for the Meals4Hope non-profit. Tracks **Iniciativas**: third-party
+solidarity actions that raise money for M4H (a restaurant donates €1/arepa, benefit
+concerts…). UI is Spanish; domain fields in code are Spanish.
 
-## Project Structure
+**LIVE IN PRODUCTION** with real data: https://meals4hope-app.web.app — Firebase project
+`meals4hope-app` (Blaze, Firestore/Storage in **us-east1**). ~65 iniciativas (€13.5k
+tracked), 3 real admin accounts (Alexandra, Nuria, Carolina). The app is the source of
+truth — the origin Excel is retired.
 
-- `app/` — Vue 3 + Vite web app, wrapped by Capacitor for iOS/Android
-- `firebase/` — Firestore/Auth/Storage rules + Cloud Functions API + emulator scripts
-- `docs/` — Internal documentation (read `docs/animations.md` before touching any animation, `docs/i18n.md` before touching any user-facing string)
+## Stack
 
-## Development
+`app/` Vue 3 + TS + Vite + Tailwind 4 (Capacitor-ready) · `firebase/` Firestore + Auth +
+Storage rules, one Cloud Function `api` (member provisioning via Admin SDK) · typed
+vue-i18n (es source of truth, en = `typeof es`, tsc enforces parity) · View Transitions.
+Design system from a Claude Design handoff: Schibsted Grotesk, navy sidebar, tokens in
+`app/src/assets/css/main.css`.
 
-- **Do not** run `vite build`, `npm run build`, `cap sync`, or any build commands unless explicitly asked.
-- **Do not** prompt the user asking if they would like to run a build.
-- The dev server (`npm run dev`) and the Firebase emulators (`npm run emulators` in `firebase/`) are managed by the user separately.
-- Local dev never needs a real Firebase project — the emulators run offline under the `demo-meals4hope` project id. Seed local data with `npm run seed` in `firebase/`.
-- Use `npm` as the package manager (not yarn or pnpm).
+## Run locally (Windows + WSL split — Windows lacks Java, WSL node is via nvm)
 
-## Domain rules
+- **Terminal 1 (WSL)**: `cd firebase && FUNCTIONS_DISCOVERY_TIMEOUT=120 npm run emulators`
+  (the timeout var is REQUIRED — /mnt/c is slow, functions discovery times out at the
+  default 10s). Then `npm run seed:demo`. Emulator data does NOT persist across restarts.
+- **Terminal 2 (Windows)**: `cd app && npm run dev` → http://localhost:5173, login
+  `admin@meals4hope.org` / `meals4hope`.
+- First time: `npm ci` in `app/` and `firebase/functions/` (Windows), `npm run build` in
+  functions; WSL needs Java + nvm Node 20 + `npm i -g firebase-tools` + `firebase login`
+  and `gcloud auth login --update-adc` (for the data scripts).
 
-- Entradas and Salidas are **separate entities** — never merge them into one collection with a type flag.
-- Amounts are stored as **integer minor units** (`montoMinor`) + ISO `moneda`. Never sum across currencies.
-- Almost every field is nullable by design — records are created early with missing data and completed over time. `estado` signals completeness, not required fields.
-- **Soft deletes only** (`deletedAt`) on Entradas/Salidas/Facturas/Attachments. Nothing hard-deleted.
-- Every mutation goes through `src/lib/db.ts` so the AuditLog entry (field-level diff) is written automatically. Never call `setDoc`/`updateDoc` directly from a page or store.
-- Catalogs (Áreas de Atención, Líneas de Acción) are admin-editable Firestore collections, not hardcoded enums.
+## Deploy
 
-## i18n rules (non-negotiable)
+`scripts/deploy.sh` does NOT work in this cross-OS setup (Windows node_modules vs WSL).
+Instead: `npm run build` in `app/` (Windows; needs `app/.env.production` — copy from
+`app/.env.production.example`), copy `app/dist` → `firebase/app/`, then from WSL:
+`firebase deploy --only hosting[,functions,firestore:rules,storage] --project meals4hope-app`.
+WSL gotcha: `wsl -e` occasionally dies with "CreateProcess EventFd" and kills WSL
+background processes — just retry.
 
-- No hardcoded user-facing strings in templates or stores — every string is a key in a per-feature module under `src/i18n/locales/`, resolved with `useI18n()`'s `t()`.
-- `es` is the source of truth; `en` is typed `typeof es`, so adding a string means adding it to **both** locales in the same change or `tsc` fails.
+## Key decisions (and why)
 
-## Animation rules (non-negotiable)
+- UI/routes say **iniciativas** but the Firestore collection is still `entradas` (rename
+  happened after launch; data compat). **Salidas** module is hidden, not deleted — routes
+  commented out in `app/src/router/index.ts`; code, locales and rules intact.
+- **Every mutation goes through `app/src/lib/db.ts`** (writes field-diff AuditLog
+  automatically). Never call setDoc/updateDoc from pages/stores. Soft deletes only.
+- Three people-levels per iniciativa: `contactoExternoId` (Contact of the aliado),
+  `contactoM4hId` (**teamMembers** = data-only gestoras, deliberately decoupled from
+  accounts), `adminId` (**users** = login account responsible in-app).
+- No public signup. Members are created from the app's Admin page (Cloud Function);
+  password optional — people set it via reset email (Ajustes → Contraseña, or login's
+  "¿Olvidaste?"), or sign in with Google (same email → same uid). Team convention: every
+  account is role `admin`.
+- **Rules assume a valid Firebase token ≠ member** (anyone can mint a token with the
+  public web config): everything requires an ACTIVE member; `users/{uid}` readable only
+  by owner or active members; Storage rules cross-service-check Firestore; auditLogs
+  must carry the author's own uid.
+- Money = integer minor units + `moneda` (USD/EUR/GBP/VES), never summed across
+  currencies. Nearly every field nullable by design; `estado` signals progress, not
+  required fields. Áreas/Líneas catalogs + Facturas exist in code/data but are hidden
+  from the UI (product decision).
+- Data scripts in `firebase/functions/scripts/` (run from that dir in WSL, ADC auth):
+  `import-iniciativas.mjs` (idempotent Excel import), `wipe-import.mjs` (deletes only
+  `createdBy == 'import-excel'`), `check-preimport.mjs` (detects human edits — ALWAYS
+  run before any wipe; humans edit in prod daily now).
 
-- Page-to-page animation goes through the View Transitions wrapper in `src/router/index.ts` — never call `document.startViewTransition` anywhere else.
-- Hero transitions = matching `view-transition-name` on source and target, derived from the record id. Names must be unique per page.
-- Animate only `transform` and `opacity`. Durations 200–350ms.
-- All transition CSS lives in `src/assets/css/transitions.css`, organized as numbered recipes.
-- Every animation must degrade gracefully: reduced-motion and unsupported browsers get instant navigation.
+## Non-negotiables
+
+- i18n: no hardcoded user-facing strings; add every key to BOTH es and en in the same
+  change (`docs/i18n.md`). Animations: only transform/opacity, 200–350ms, View
+  Transitions wrapper lives ONLY in the router (`docs/animations.md`).
+- Don't run builds unprompted; don't `npm update` or delete lockfiles (deps pinned;
+  Aug-2026 npm supply-chain wave — reinstall with `npm ci` only). Commits: plain
+  messages, NO Co-Authored-By trailers.
+
+## Pending / next steps
+
+- Custom domain `admin.meals4hope.org`: Cloudflare CNAME must stay **DNS-only** (orange
+  proxy breaks Firebase SSL); after verify, add the domain in Authentication →
+  Authorized domains. Console toggle still pending: disable public sign-up
+  (Authentication → Settings → User actions).
+- Someday: Capacitor iOS/Android builds (needs `@capacitor-firebase/authentication` for
+  native Google login), Salidas restoration, splitting multi-person contacts from import.
