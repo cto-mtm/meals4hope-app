@@ -1,7 +1,7 @@
 {
   "name": "meals4hope-functions",
   "description": "Cloud Functions API for Meals4Hope (user provisioning + health)",
-  "engines": { "node": "20" },
+  "engines": { "node": "22" },
   "main": "lib/index.js",
   "scripts": {
     "build": "tsc",
